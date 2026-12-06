@@ -97,10 +97,62 @@ it as a badge on the card. When a linked PR becomes *merged* and the task is in 
 the task moves to Done by itself with a worklog entry. This check runs each time someone opens the board,
 at most every 10 minutes per link, so a merge shows up on the next page load.
 
-For **private repositories GitHub refuses anonymous API calls**, so the board needs a token to read
-them: on GitHub go to *Settings → Developer settings → Personal access tokens → Fine-grained*, create one
-with read-only access to *Pull requests* and *Issues* on the company repos, and put it in `GITHUB_TOKEN`
-(`.env` or `docker-compose.yml`). Public repos work without one, within GitHub's low anonymous rate limit.
+Auto-close only fires when **every** PR linked to the task is merged or closed. A task with one merged
+and one open PR stays in Review. Issues linked to a task never move it.
+
+Public repos work without any setup, within GitHub's low anonymous rate limit. Private repos need a
+GitHub token, see the next section. Without it, badges and auto-close do nothing for private repos, and
+you move tasks to Done by hand.
+
+### GitHub token
+
+The board reads PR and issue states from GitHub's API. GitHub answers anonymous requests for a
+private repository with *404 Not Found*, so the board needs a token to see them. The token is read-only
+and is used for nothing else.
+
+**Do I need one?** Open a task that has a linked PR on a private repo. If the dialog shows `not_found`
+next to the link, and the badge on the card is red, the board can't read GitHub. (A red badge alone
+can also mean the PR was closed without merging; the dialog tells them apart.)
+
+**Create it** (on github.com, as someone with access to the company repos):
+
+1. Profile picture → *Settings* → *Developer settings* → *Personal access tokens* →
+   *Fine-grained tokens* → *Generate new token*.
+2. *Token name*: e.g. `s2ok-kanban badges`. *Expiration*: pick the longest your organization allows and
+   put a reminder in the calendar; an expired token fails silently (see below).
+3. *Resource owner*: the account or organization that owns the repos. If the repos belong to a GitHub
+   organization, pick the organization here. Some organizations must approve fine-grained tokens first;
+   an owner does that under the organization's *Settings → Personal access tokens → Pending requests*.
+4. *Repository access*: *Only select repositories*, and pick every repo you entered in a project's
+   settings on the board.
+5. *Permissions → Repository permissions*: *Pull requests* = **Read-only**, *Issues* = **Read-only**.
+   GitHub adds *Metadata: Read-only* by itself. Nothing else.
+6. *Generate token* and copy it (starts with `github_pat_`). GitHub shows it only once.
+
+**Put it in the board:**
+
+- Docker / NAS: in the `.env` next to `docker-compose.yml`, add `GITHUB_TOKEN=github_pat_…`, then stop
+  and start the project in Container Manager so the container is recreated with the new value.
+- Local `npm start`: the same line in `.env` in the repo folder, then restart.
+
+The token lives only in that `.env` file. Don't commit it; `.env` is in `.gitignore`.
+
+**Check it works.** States are re-checked at most every 10 minutes per link, so links that were just
+marked `not_found` keep that state for a while. To re-check all links now, with a board API token:
+
+```bash
+curl -X POST -H "Authorization: Bearer kb_…" -H "content-type: application/json" \
+  -d '{"force":true}' https://kanban.your-domain.tld/api/github/refresh
+```
+
+`{"refreshed":N}` with N > 0 means links were re-checked; reload the board and the badges should be
+green (open), purple (merged) or red (closed).
+
+**When it stops working.** A wrong, expired or revoked token makes GitHub answer *401*. The board then
+keeps the last known state, so the badges look frozen rather than broken, and the container log shows
+lines like `[github] GitHub 401 for owner/repo#12`. Create a new token and replace the value in `.env`.
+The token belongs to the GitHub account that created it, so if that person loses access to the repos,
+the badges stop updating too.
 
 ## Synology NAS (Docker) with your own domain
 
@@ -110,7 +162,7 @@ with read-only access to *Pull requests* and *Issues* on the company repos, and 
 2. Copy `.env.example` to `.env` and set `PUID`/`PGID` to your NAS user (run `id` over SSH; typically
    `1026` and `100`). The container runs as that user so it can write the mounted `data` folder. Without
    this the log shows `unable to open database file`. Set `KANBAN_PORT` if 3000 is taken on the NAS, and
-   `GITHUB_TOKEN` if you want badges for private repos.
+   `GITHUB_TOKEN` for private repos (see [GitHub token](#github-token)).
 3. *Container Manager → Project → Create*, pick that folder, it uses `docker-compose.yml` and `.env`.
    The database is stored in `./data`; back that folder up.
 4. First start: open the container log, copy the two generated passwords.
